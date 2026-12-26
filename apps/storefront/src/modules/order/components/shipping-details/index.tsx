@@ -8,7 +8,26 @@ type ShippingDetailsProps = {
   order: HttpTypes.StoreOrder
 }
 
+type OrderWithFulfillments = HttpTypes.StoreOrder & {
+  fulfillments?: Array<{
+    labels?: Array<{
+      id?: string
+      tracking_number?: string
+      tracking_url?: string
+    }>
+  }>
+}
+
 const ShippingDetails = ({ order }: ShippingDetailsProps) => {
+  const trackingLabels = (
+    (order as OrderWithFulfillments).fulfillments ?? []
+  ).flatMap((f) =>
+    (f.labels ?? []).filter(
+      (l): l is { id?: string; tracking_number: string; tracking_url?: string } =>
+        Boolean(l?.tracking_number)
+    )
+  )
+
   return (
     <div>
       <Heading level="h2" className="flex flex-row text-3xl-regular my-6">
@@ -63,6 +82,35 @@ const ShippingDetails = ({ order }: ShippingDetailsProps) => {
             })}
             )
           </Text>
+          {trackingLabels.length > 0 && (
+            <>
+              <Text className="txt-medium-plus text-ui-fg-base mt-3 mb-1">
+                Tracking
+              </Text>
+              {trackingLabels.map((label, idx) =>
+                label.tracking_url && /^https?:\/\//.test(label.tracking_url) ? (
+                  <a
+                    key={label.id ?? `${label.tracking_number}-${idx}`}
+                    href={label.tracking_url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="txt-medium text-ui-fg-subtle underline"
+                    data-testid="shipping-tracking-number"
+                  >
+                    {label.tracking_number}
+                  </a>
+                ) : (
+                  <Text
+                    key={label.id ?? `${label.tracking_number}-${idx}`}
+                    className="txt-medium text-ui-fg-subtle"
+                    data-testid="shipping-tracking-number"
+                  >
+                    {label.tracking_number}
+                  </Text>
+                )
+              )}
+            </>
+          )}
         </div>
       </div>
       <Divider className="mt-8" />

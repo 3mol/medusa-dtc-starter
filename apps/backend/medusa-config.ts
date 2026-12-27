@@ -3,12 +3,27 @@ import { loadEnv, defineConfig } from '@medusajs/framework/utils'
 loadEnv(process.env.NODE_ENV || 'development', process.cwd())
 
 const isDev = process.env.NODE_ENV === 'development'
+const disableDbSsl =
+  process.env.DATABASE_SSL === 'false' ||
+  (process.env.DATABASE_SSL === undefined && isDev)
+const hmrEnabled = process.env.MEDUSA_ADMIN_HMR !== 'false'
+
+const parseAllowedHosts = (): true | string[] => {
+  const raw = process.env.ADMIN_ALLOWED_HOSTS?.trim()
+  if (!raw || raw === 'true' || raw === '*') {
+    return true
+  }
+  return raw
+    .split(',')
+    .map((h) => h.trim())
+    .filter(Boolean)
+}
 
 module.exports = defineConfig({
   projectConfig: {
     databaseUrl: process.env.DATABASE_URL,
     redisUrl: process.env.REDIS_URL,
-    databaseDriverOptions: isDev
+    databaseDriverOptions: disableDbSsl
       ? {
           ssl: false,
           sslmode: 'disable',
@@ -27,11 +42,13 @@ module.exports = defineConfig({
       return {
         server: {
           host: '0.0.0.0',
-          allowedHosts: ['localhost', '.localhost', '127.0.0.1'],
-          hmr: {
-            port: 5173,
-            clientPort: 5173,
-          },
+          allowedHosts: parseAllowedHosts(),
+          hmr: hmrEnabled
+            ? {
+                port: 5173,
+                clientPort: Number(process.env.MEDUSA_ADMIN_HMR_CLIENT_PORT || 5173),
+              }
+            : false,
         },
       }
     },

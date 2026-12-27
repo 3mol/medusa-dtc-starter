@@ -1,0 +1,162 @@
+name: Sync Medusa Image (GHCR -> ACR)
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "GHCR image tag(s) to sync to Aliyun ACR (comma-separated, e.g. latest)"
+        required: true
+        type: string
+        default: "latest"
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        required: true
+      skip_if_unconfigured:
+        type: boolean
+        required: false
+        default: true
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  sync-acr:
+    name: Sync Medusa Image to ACR
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check ACR secrets
+        id: check
+        env:
+          ACR_REGISTRY: ${{ secrets.ACR_REGISTRY }}
+          ACR_NAMESPACE: ${{ secrets.ACR_NAMESPACE }}
+          ACR_USERNAME: ${{ secrets.ACR_USERNAME }}
+          ACR_PASSWORD: ${{ secrets.ACR_PASSWORD }}
+          SKIP_IF_UNCONFIGURED: ${{ inputs.skip_if_unconfigured == true && 'true' || 'false' }}
+        run: |
+          set -euo pipefail
+          missing=()
+          [ -z "${ACR_REGISTRY}" ]  && missing+=("ACR_REGISTRY")
+          [ -z "${ACR_NAMESPACE}" ] && missing+=("ACR_NAMESPACE")
+          [ -z "${ACR_USERNAME}" ]  && missing+=("ACR_USERNAME")
+          [ -z "${ACR_PASSWORD}" ]  && missing+=("ACR_PASSWORD")
+          if [ "${#missing[@]}" -gt 0 ]; then
+            if [ "${SKIP_IF_UNCONFIGURED}" = "true" ]; then
+              echo "ACR secrets not fully configured (${missing[*]}); skipping ACR sync."
+              echo "enabled=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            echo "::error::Missing required GitHub Secrets for ACR sync: ${missing[*]}"
+            exit 1
+          fi
+          echo "enabled=true" >> "$GITHUB_OUTPUT"
+
+      - name: Install skopeo
+        if: steps.check.outputs.enabled == 'true'
+        run: |
+          set -euo pipefail
+          if ! command -v skopeo >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq skopeo
+          fi
+          skopeo --version
+
+      - name: Log in to GHCR and ACR
+        if: steps.check.outputs.enabled == 'true'
+        env:
+          GHCR_USERNAME: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACR_REGISTRY: ${{ secrets.ACR_REGISTRY }}
+          ACR_USERNAME: ${{ secrets.ACR_USERNAME }}
+          ACR_PASSWORD: ${{ secrets.ACR_PASSWORD }}
+        run: |
+          set -euo pipefail
+          printf '%s' "${GHCR_TOKEN}" | skopeo login ghcr.io \
+            --username "${GHCR_USERNAME}" \
+            --password-stdin
+          printf '%s' "${ACR_PASSWORD}" | skopeo login "${ACR_REGISTRY}" \
+            --username "${ACR_USERNAME}" \
+            --password-stdin
+
+      - name: Copy Medusa image tag(s) from GHCR to ACR
+        if: steps.check.outputs.enabled == 'true'
+        env:
+          REPO_RAW: ${{ github.repository }}
+          TAG_LIST: ${{ inputs.tag }}
+          ACR_REGISTRY: ${{ secrets.ACR_REGISTRY }}
+          ACR_NAMESPACE: ${{ secrets.ACR_NAMESPACE }}
+        run: |
+          set -euo pipefail
+          REPO_LOWER=$(echo "${REPO_RAW}" | tr '[:upper:]' '[:lower:]')
+          IMAGE_NAME="${REPO_LOWER##*/}"
+
+          copy_with_retry() {
+            local src="$1"
+            local dst="$2"
+            local attempt
+            for attempt in 1 2 3 4; do
+              if skopeo copy \
+                --override-os linux \
+                --override-arch amd64 \
+                --format v2s2 \
+                --retry-times 2 \
+                "docker://${src}" \
+                "docker://${dst}"; then
+                return 0
+              fi
+              if [ "${attempt}" -lt 4 ]; then
+                echo "Copy failed for ${src} -> ${dst} (attempt ${attempt}/4); retrying in $((attempt * 5))s..."
+                sleep $((attempt * 5))
+              fi
+            done
+            echo "::error::Copy failed for ${src} -> ${dst} after 4 attempts."
+            return 1
+          }
+
+          IFS=',' read -r -a raw_tags <<< "${TAG_LIST}"
+          tags=()
+          for raw in "${raw_tags[@]}"; do
+            trimmed=$(echo "${raw}" | xargs)
+            if [ -n "${trimmed}" ]; then
+              tags+=("${trimmed}")
+            fi
+          done
+
+          if [ "${#tags[@]}" -eq 0 ]; then
+            echo "::error::No valid image tags provided in input 'tag'."
+            exit 1
+          fi
+
+          {
+            echo "### Medusa Image Synced to ACR"
+            echo ""
+            echo "- Source repo: \`ghcr.io/${REPO_LOWER}\`"
+            echo "- Target repo: \`${ACR_REGISTRY}/${ACR_NAMESPACE}/${IMAGE_NAME}\`"
+            echo ""
+            echo "| Tag | Target Image |"
+            echo "| --- | --- |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          count=0
+          for t in "${tags[@]}"; do
+            count=$((count + 1))
+            src="ghcr.io/${REPO_LOWER}:${t}"
+            dst="${ACR_REGISTRY}/${ACR_NAMESPACE}/${IMAGE_NAME}:${t}"
+            echo "=== [${count}/${#tags[@]}] Syncing ${src} -> ${dst} ==="
+            copy_with_retry "${src}" "${dst}"
+            echo "| \`${t}\` | \`${dst}\` |" >> "$GITHUB_STEP_SUMMARY"
+          done
+
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "Synced **${count}/${#tags[@]}** tag(s)." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Log out of registries
+        if: always() && steps.check.outputs.enabled == 'true'
+        env:
+          ACR_REGISTRY: ${{ secrets.ACR_REGISTRY }}
+        run: |
+          skopeo logout ghcr.io || true
+          skopeo logout "${ACR_REGISTRY}" || true

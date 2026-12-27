@@ -23,6 +23,8 @@ jobs:
     name: Build & Push ghcr.io/3mol/medusa-dtc-starter
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    outputs:
+      sync_tags: ${{ steps.meta.outputs.sync_tags }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -45,14 +47,18 @@ jobs:
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             TAG="${{ inputs.tag || 'manual' }}"
             TAGS="${IMAGE}:${TAG}"
+            SYNC_TAGS="${TAG}"
           elif [ "${{ github.ref_type }}" = "tag" ]; then
             TAG="${{ github.ref_name }}"
             TAGS="${IMAGE}:${TAG},${IMAGE}:latest"
+            SYNC_TAGS="${TAG},latest"
           else
             SHORT_SHA="${GITHUB_SHA::7}"
             TAGS="${IMAGE}:latest,${IMAGE}:sha-${SHORT_SHA}"
+            SYNC_TAGS="latest"
           fi
           echo "tags=${TAGS}" >> "$GITHUB_OUTPUT"
+          echo "sync_tags=${SYNC_TAGS}" >> "$GITHUB_OUTPUT"
 
       - name: Build and push image
         uses: docker/build-push-action@v6
@@ -67,3 +73,13 @@ jobs:
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+  sync-acr:
+    name: Sync Medusa Image to ACR (optional)
+    needs:
+      - build-and-push
+    uses: ./.github/workflows/sync-images-acr.yml
+    with:
+      tag: ${{ needs.build-and-push.outputs.sync_tags }}
+      skip_if_unconfigured: true
+    secrets: inherit

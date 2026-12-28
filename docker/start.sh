@@ -35,6 +35,14 @@ else
   echo "WARNING: No publishable API key found in api_key table."
 fi
 
+MEDUSA_MODE="${MEDUSA_MODE:-dev}"
+if [ "$MEDUSA_MODE" = "production" ]; then
+  export NODE_ENV=production
+  cd /server/apps/backend/.medusa/server
+  echo "Starting Medusa v2 production server..."
+  exec /server/apps/backend/node_modules/.bin/medusa start -H 0.0.0.0 -p 9000
+fi
+
 cd /server/apps/backend
 echo "Starting Medusa v2 development server..."
 exec pnpm dev

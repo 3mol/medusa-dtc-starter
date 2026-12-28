@@ -15,6 +15,13 @@ COPY apps/storefront/package.json ./apps/storefront/
 RUN pnpm install --frozen-lockfile --reporter=append-only --config.manage-package-manager-versions=false
 
 COPY . .
+RUN cd /server/apps/backend && \
+    NODE_ENV=production \
+    DATABASE_URL="postgres://build:build@localhost:5432/build" \
+    STORE_CORS="http://localhost:8000" \
+    ADMIN_CORS="http://localhost:9000" \
+    AUTH_CORS="http://localhost:9000" \
+    pnpm exec medusa build --no-lint
 COPY docker/start.sh /usr/local/bin/medusa-start.sh
 COPY docker/start-storefront.sh /usr/local/bin/medusa-start-storefront.sh
 RUN chmod +x /usr/local/bin/medusa-start.sh /usr/local/bin/medusa-start-storefront.sh

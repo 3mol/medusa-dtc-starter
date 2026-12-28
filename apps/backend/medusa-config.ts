@@ -6,6 +6,7 @@ const isDev = process.env.NODE_ENV === 'development'
 const disableDbSsl =
   process.env.DATABASE_SSL === 'false' ||
   (process.env.DATABASE_SSL === undefined && isDev)
+const disableCookieSecure = process.env.COOKIE_SECURE === 'false'
 const hmrEnabled = process.env.MEDUSA_ADMIN_HMR !== 'false'
 
 const parseAllowedHosts = (): true | string[] => {
@@ -27,6 +28,12 @@ module.exports = defineConfig({
       ? {
           ssl: false,
           sslmode: 'disable',
+        }
+      : undefined,
+    cookieOptions: disableCookieSecure
+      ? {
+          secure: false,
+          sameSite: 'lax' as const,
         }
       : undefined,
     http: {

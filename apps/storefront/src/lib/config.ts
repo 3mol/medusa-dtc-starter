@@ -6,6 +6,13 @@ let MEDUSA_BACKEND_URL = "http://localhost:9000"
 
 if (typeof window === "undefined" && process.env.MEDUSA_BACKEND_URL) {
   MEDUSA_BACKEND_URL = process.env.MEDUSA_BACKEND_URL
+} else if (
+  typeof window !== "undefined" &&
+  (!process.env.NEXT_PUBLIC_MEDUSA_BACKEND_URL ||
+    process.env.NEXT_PUBLIC_MEDUSA_BACKEND_URL === "auto")
+) {
+  const port = process.env.NEXT_PUBLIC_MEDUSA_BACKEND_PORT || "9000"
+  MEDUSA_BACKEND_URL = `${window.location.protocol}//${window.location.hostname}:${port}`
 } else if (process.env.NEXT_PUBLIC_MEDUSA_BACKEND_URL) {
   MEDUSA_BACKEND_URL = process.env.NEXT_PUBLIC_MEDUSA_BACKEND_URL
 }

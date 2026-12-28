@@ -1,6 +1,16 @@
 import "server-only"
 import { cookies as nextCookies } from "next/headers"
 
+export const isSecureCookie = (): boolean => {
+  if (process.env.COOKIE_SECURE === "false") {
+    return false
+  }
+  if (process.env.COOKIE_SECURE === "true") {
+    return true
+  }
+  return process.env.NODE_ENV === "production"
+}
+
 export const getAuthHeaders = async (): Promise<
   { authorization: string } | Record<string, never>
 > => {
@@ -61,7 +71,7 @@ export const setAuthToken = async (token: string) => {
     maxAge: 60 * 60 * 24 * 7,
     httpOnly: true,
     sameSite: "lax",
-    secure: process.env.NODE_ENV === "production",
+    secure: isSecureCookie(),
   })
 }
 
@@ -89,7 +99,7 @@ export const setPendingCustomer = async (customer: PendingCustomer) => {
     maxAge: 60 * 60 * 24,
     httpOnly: true,
     sameSite: "strict",
-    secure: process.env.NODE_ENV === "production",
+    secure: isSecureCookie(),
   })
 }
 
@@ -128,7 +138,7 @@ export const setCartId = async (cartId: string) => {
     maxAge: 60 * 60 * 24 * 7,
     httpOnly: true,
     sameSite: "lax",
-    secure: process.env.NODE_ENV === "production",
+    secure: isSecureCookie(),
   })
 }
 

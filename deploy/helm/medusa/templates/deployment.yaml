@@ -1,0 +1,138 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: medusa
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "medusa.selectorLabels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicaCount }}
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "medusa.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "medusa.selectorLabels" . | nindent 8 }}
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+    spec:
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      terminationGracePeriodSeconds: 30
+      {{- if .Values.initContainers.waitForDeps.enabled }}
+      initContainers:
+        - name: wait-for-deps
+          image: {{ .Values.initContainers.waitForDeps.image | quote }}
+          imagePullPolicy: {{ .Values.initContainers.waitForDeps.pullPolicy }}
+          command:
+            - sh
+            - -c
+            - |
+              set -e
+              echo "Waiting for {{ .Values.initContainers.waitForDeps.postgresHost }}:{{ .Values.initContainers.waitForDeps.postgresPort }}..."
+              until nc -z -w 2 {{ .Values.initContainers.waitForDeps.postgresHost }} {{ .Values.initContainers.waitForDeps.postgresPort }}; do sleep 2; done
+              echo "Waiting for {{ .Values.initContainers.waitForDeps.redisHost }}:{{ .Values.initContainers.waitForDeps.redisPort }}..."
+              until nc -z -w 2 {{ .Values.initContainers.waitForDeps.redisHost }} {{ .Values.initContainers.waitForDeps.redisPort }}; do sleep 2; done
+      {{- end }}
+      volumes:
+        - name: shared
+          emptyDir: {}
+      containers:
+        - name: medusa
+          image: {{ include "medusa.image" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          ports:
+            - name: api
+              containerPort: 9000
+          envFrom:
+            - configMapRef:
+                name: medusa-config
+            - secretRef:
+                name: {{ .Values.existingSecret }}
+          env:
+            - name: REDIS_URL
+              value: {{ .Values.medusa.redisUrl | quote }}
+            - name: NODE_OPTIONS
+              value: {{ .Values.medusa.nodeOptions | quote }}
+            {{- range $k, $v := .Values.medusa.extraEnv }}
+            - name: {{ $k }}
+              value: {{ $v | quote }}
+            {{- end }}
+          volumeMounts:
+            - name: shared
+              mountPath: /shared
+          startupProbe:
+            httpGet:
+              path: /health
+              port: api
+            periodSeconds: 5
+            timeoutSeconds: 5
+            failureThreshold: 36
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: api
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: api
+            periodSeconds: 20
+            timeoutSeconds: 5
+            failureThreshold: 3
+          resources:
+            {{- toYaml .Values.medusa.resources | nindent 12 }}
+
+        - name: storefront
+          image: {{ include "medusa.image" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: ["/usr/local/bin/medusa-start-storefront.sh"]
+          ports:
+            - name: storefront
+              containerPort: 8000
+          envFrom:
+            - configMapRef:
+                name: medusa-config
+          env:
+            - name: MEDUSA_BACKEND_URL
+              value: {{ .Values.storefront.backendUrl | quote }}
+            - name: HOSTNAME
+              value: "0.0.0.0"
+            - name: NEXT_TELEMETRY_DISABLED
+              value: "1"
+            - name: NODE_OPTIONS
+              value: {{ .Values.storefront.nodeOptions | quote }}
+            {{- range $k, $v := .Values.storefront.extraEnv }}
+            - name: {{ $k }}
+              value: {{ $v | quote }}
+            {{- end }}
+          volumeMounts:
+            - name: shared
+              mountPath: /shared
+          startupProbe:
+            tcpSocket:
+              port: storefront
+            periodSeconds: 5
+            timeoutSeconds: 5
+            failureThreshold: 60
+          readinessProbe:
+            tcpSocket:
+              port: storefront
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          livenessProbe:
+            tcpSocket:
+              port: storefront
+            periodSeconds: 20
+            timeoutSeconds: 3
+            failureThreshold: 3
+          resources:
+            {{- toYaml .Values.storefront.resources | nindent 12 }}

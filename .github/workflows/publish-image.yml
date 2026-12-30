@@ -25,6 +25,8 @@ jobs:
     timeout-minutes: 30
     outputs:
       sync_tags: ${{ steps.meta.outputs.sync_tags }}
+      app_tag: ${{ steps.meta.outputs.app_tag }}
+      chart_version: ${{ steps.meta.outputs.chart_version }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -46,19 +48,32 @@ jobs:
           IMAGE="ghcr.io/$(echo '${{ github.repository }}' | tr '[:upper:]' '[:lower:]')"
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             TAG="${{ inputs.tag || 'manual' }}"
+            APP_TAG="${TAG}"
             TAGS="${IMAGE}:${TAG}"
             SYNC_TAGS="${TAG}"
+            CHART_VERSION="0.1.${GITHUB_RUN_NUMBER}"
           elif [ "${{ github.ref_type }}" = "tag" ]; then
             TAG="${{ github.ref_name }}"
+            APP_TAG="${TAG}"
             TAGS="${IMAGE}:${TAG},${IMAGE}:latest"
             SYNC_TAGS="${TAG},latest"
+            STRIPPED="${TAG#v}"
+            if echo "${STRIPPED}" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
+              CHART_VERSION="${STRIPPED}"
+            else
+              CHART_VERSION="0.1.${GITHUB_RUN_NUMBER}"
+            fi
           else
             SHORT_SHA="${GITHUB_SHA::7}"
-            TAGS="${IMAGE}:latest,${IMAGE}:sha-${SHORT_SHA}"
-            SYNC_TAGS="latest"
+            APP_TAG="sha-${SHORT_SHA}"
+            TAGS="${IMAGE}:latest,${IMAGE}:${APP_TAG}"
+            SYNC_TAGS="${APP_TAG},latest"
+            CHART_VERSION="0.1.${GITHUB_RUN_NUMBER}"
           fi
           echo "tags=${TAGS}" >> "$GITHUB_OUTPUT"
           echo "sync_tags=${SYNC_TAGS}" >> "$GITHUB_OUTPUT"
+          echo "app_tag=${APP_TAG}" >> "$GITHUB_OUTPUT"
+          echo "chart_version=${CHART_VERSION}" >> "$GITHUB_OUTPUT"
 
       - name: Build and push image
         uses: docker/build-push-action@v6
@@ -83,3 +98,171 @@ jobs:
       tag: ${{ needs.build-and-push.outputs.sync_tags }}
       skip_if_unconfigured: true
     secrets: inherit
+
+  publish-chart:
+    name: Publish Helm Chart (GHCR OCI)
+    needs:
+      - build-and-push
+      - sync-acr
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Helm
+        uses: azure/setup-helm@v4
+
+      - name: Lint and template-check Helm chart
+        env:
+          APP_TAG: ${{ needs.build-and-push.outputs.app_tag }}
+        run: |
+          set -euo pipefail
+          helm lint deploy/helm/medusa --strict
+          helm template medusa deploy/helm/medusa -n medusa \
+            --set "image.tag=${APP_TAG}" > /dev/null
+          helm template medusa deploy/helm/medusa -n medusa \
+            --set infra.enabled=true \
+            --set "image.tag=${APP_TAG}" > /dev/null
+
+      - name: Log in to GHCR (Helm OCI)
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | helm registry login ghcr.io \
+            --username "${{ github.actor }}" \
+            --password-stdin
+
+      - name: Package and push Helm chart to GHCR OCI
+        env:
+          OWNER: ${{ github.repository_owner }}
+          APP_TAG: ${{ needs.build-and-push.outputs.app_tag }}
+          CHART_VERSION: ${{ needs.build-and-push.outputs.chart_version }}
+        run: |
+          set -euo pipefail
+          OWNER_LOWER=$(echo "${OWNER}" | tr '[:upper:]' '[:lower:]')
+          mkdir -p /tmp/helm-dist
+          helm package deploy/helm/medusa \
+            --version "${CHART_VERSION}" \
+            --app-version "${APP_TAG}" \
+            --destination /tmp/helm-dist
+          PKG="/tmp/helm-dist/medusa-${CHART_VERSION}.tgz"
+          OCI_REPO="oci://ghcr.io/${OWNER_LOWER}/charts"
+          for attempt in 1 2 3 4; do
+            if helm push "${PKG}" "${OCI_REPO}"; then
+              break
+            fi
+            if [ "${attempt}" -eq 4 ]; then
+              echo "Helm push failed after 4 attempts."
+              exit 1
+            fi
+            echo "Helm push failed (attempt ${attempt}/4); retrying in $((attempt * 5))s..."
+            sleep $((attempt * 5))
+          done
+          {
+            echo "### Helm Chart Published"
+            echo ""
+            echo "- Chart: \`${OCI_REPO}/medusa:${CHART_VERSION}\` (\`appVersion=${APP_TAG}\`)"
+            echo ""
+            echo "\`\`\`bash"
+            echo "helm upgrade --install medusa ${OCI_REPO}/medusa --version ${CHART_VERSION} -n medusa --create-namespace"
+            echo "\`\`\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Notify Feishu (optional)
+        continue-on-error: true
+        env:
+          FEISHU_WEBHOOK_URL: ${{ secrets.FEISHU_WEBHOOK_URL }}
+          FEISHU_WEBHOOK_SECRET: ${{ secrets.FEISHU_WEBHOOK_SECRET }}
+          OWNER: ${{ github.repository_owner }}
+          APP_TAG: ${{ needs.build-and-push.outputs.app_tag }}
+          CHART_VERSION: ${{ needs.build-and-push.outputs.chart_version }}
+          REPO: ${{ github.repository }}
+          ACTOR: ${{ github.actor }}
+          SHA: ${{ github.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          if [ -z "${FEISHU_WEBHOOK_URL}" ]; then
+            echo "FEISHU_WEBHOOK_URL is not configured; skipping Feishu notification."
+            exit 0
+          fi
+          python3 - <<'PYEOF'
+          import base64
+          import hashlib
+          import hmac
+          import json
+          import os
+          import time
+          import urllib.request
+
+          url = os.environ["FEISHU_WEBHOOK_URL"]
+          secret = os.environ.get("FEISHU_WEBHOOK_SECRET", "")
+          owner = os.environ["OWNER"].lower()
+          app_tag = os.environ["APP_TAG"]
+          chart_version = os.environ["CHART_VERSION"]
+          repo = os.environ["REPO"]
+          actor = os.environ["ACTOR"]
+          sha = os.environ["SHA"][:7]
+          run_url = os.environ["RUN_URL"]
+          chart_ref = f"oci://ghcr.io/{owner}/charts/medusa:{chart_version}"
+
+          payload = {
+              "msg_type": "interactive",
+              "card": {
+                  "config": {"wide_screen_mode": True},
+                  "header": {
+                      "template": "green",
+                      "title": {
+                          "tag": "plain_text",
+                          "content": f"[medusa] 发布完成 {app_tag}",
+                      },
+                  },
+                  "elements": [
+                      {
+                          "tag": "div",
+                          "text": {
+                              "tag": "lark_md",
+                              "content": (
+                                  f"**仓库**：{repo}\n"
+                                  f"**镜像标签**：`{app_tag}`（提交 `{sha}`）\n"
+                                  f"**Helm Chart**：`{chart_ref}`\n"
+                                  f"**触发人**：{actor}\n"
+                                  "Flux CD 将在轮询窗口内自动拉取并升级至 k3s。"
+                              ),
+                          },
+                      },
+                      {
+                          "tag": "action",
+                          "actions": [
+                              {
+                                  "tag": "button",
+                                  "text": {"tag": "plain_text", "content": "查看 GitHub Actions"},
+                                  "type": "primary",
+                                  "url": run_url,
+                              }
+                          ],
+                      },
+                  ],
+              },
+          }
+
+          if secret:
+              ts = str(int(time.time()))
+              string_to_sign = f"{ts}\n{secret}".encode("utf-8")
+              sign = base64.b64encode(
+                  hmac.new(string_to_sign, digestmod=hashlib.sha256).digest()
+              ).decode("utf-8")
+              payload["timestamp"] = ts
+              payload["sign"] = sign
+
+          req = urllib.request.Request(
+              url,
+              data=json.dumps(payload).encode("utf-8"),
+              headers={"Content-Type": "application/json"},
+              method="POST",
+          )
+          with urllib.request.urlopen(req, timeout=15) as resp:
+              print(f"Feishu notify HTTP {resp.status}: {resp.read().decode('utf-8', errors='replace')}")
+          PYEOF

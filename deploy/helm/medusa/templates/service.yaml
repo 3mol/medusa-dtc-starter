@@ -1,0 +1,24 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: medusa
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "medusa.selectorLabels" . | nindent 4 }}
+spec:
+  type: {{ .Values.service.type }}
+  ports:
+    - name: api
+      port: {{ .Values.service.apiPort }}
+      targetPort: api
+      {{- if and (eq .Values.service.type "NodePort") .Values.service.apiNodePort }}
+      nodePort: {{ .Values.service.apiNodePort }}
+      {{- end }}
+    - name: storefront
+      port: {{ .Values.service.storefrontPort }}
+      targetPort: storefront
+      {{- if and (eq .Values.service.type "NodePort") .Values.service.storefrontNodePort }}
+      nodePort: {{ .Values.service.storefrontNodePort }}
+      {{- end }}
+  selector:
+    {{- include "medusa.selectorLabels" . | nindent 4 }}

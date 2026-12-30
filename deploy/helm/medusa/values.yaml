@@ -1,0 +1,98 @@
+replicaCount: 1
+
+image:
+  registry: ghcr.io
+  owner: 3mol
+  repository: medusa-dtc-starter
+  tag: ""
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+
+existingSecret: medusa-secrets
+
+service:
+  type: NodePort
+  apiPort: 9000
+  apiNodePort: 31900
+  storefrontPort: 8000
+  storefrontNodePort: 31800
+
+initContainers:
+  waitForDeps:
+    enabled: true
+    image: busybox:1.36
+    pullPolicy: IfNotPresent
+    postgresHost: medusa-postgres
+    postgresPort: 5432
+    redisHost: medusa-redis
+    redisPort: 6379
+
+config:
+  TZ: "Asia/Shanghai"
+  NODE_ENV: "development"
+  DATABASE_SSL: "false"
+  ADMIN_ALLOWED_HOSTS: "true"
+  MEDUSA_ADMIN_HMR: "false"
+  MEDUSA_MODE: "production"
+  STOREFRONT_MODE: "production"
+  COOKIE_SECURE: "false"
+  STORE_CORS: '/^https?:\/\/.*$/,https://docs.medusajs.com'
+  ADMIN_CORS: '/^https?:\/\/.*$/,https://docs.medusajs.com'
+  AUTH_CORS: '/^https?:\/\/.*$/,https://docs.medusajs.com'
+  NEXT_PUBLIC_MEDUSA_BACKEND_URL: "auto"
+  NEXT_PUBLIC_MEDUSA_BACKEND_PORT: "31900"
+  NEXT_PUBLIC_BASE_URL: ""
+  NEXT_PUBLIC_DEFAULT_REGION: "dk"
+
+medusa:
+  redisUrl: "redis://medusa-redis:6379"
+  nodeOptions: "--max-old-space-size=2048"
+  extraEnv: {}
+  resources:
+    requests:
+      cpu: "200m"
+      memory: "512Mi"
+    limits:
+      cpu: "2"
+      memory: "2560Mi"
+
+storefront:
+  backendUrl: "http://127.0.0.1:9000"
+  nodeOptions: "--max-old-space-size=1536"
+  extraEnv: {}
+  resources:
+    requests:
+      cpu: "150m"
+      memory: "384Mi"
+    limits:
+      cpu: "2"
+      memory: "2Gi"
+
+infra:
+  enabled: false
+  storageClassName: local-path
+  postgresql:
+    image: postgres:16-alpine
+    pullPolicy: IfNotPresent
+    storage: 5Gi
+    db: medusa-store
+    user: postgres
+    resources:
+      requests:
+        cpu: "100m"
+        memory: "128Mi"
+      limits:
+        cpu: "500m"
+        memory: "512Mi"
+  redis:
+    image: redis:7-alpine
+    pullPolicy: IfNotPresent
+    storage: 1Gi
+    resources:
+      requests:
+        cpu: "50m"
+        memory: "64Mi"
+      limits:
+        cpu: "250m"
+        memory: "256Mi"

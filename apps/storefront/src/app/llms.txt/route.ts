@@ -9,6 +9,8 @@ import {
   STORE_NAME,
 } from "@lib/util/site"
 
+export const dynamic = "force-dynamic"
+
 export async function GET(request: Request) {
   const origin = getRequestOrigin(request)
 
@@ -66,7 +68,7 @@ ${links.join("\n")}
   return new Response(body, {
     headers: {
       "Content-Type": "text/markdown; charset=utf-8",
-      "Cache-Control": "public, max-age=3600",
+      "Cache-Control": "no-store",
     },
   })
 }

@@ -6,71 +6,55 @@ const BACKEND_URL =
 const PUBLISHABLE_API_KEY = process.env.NEXT_PUBLIC_MEDUSA_PUBLISHABLE_KEY
 const DEFAULT_REGION = process.env.NEXT_PUBLIC_DEFAULT_REGION || "dk"
 
-const regionMapCache = {
-  regionMap: new Map<string, HttpTypes.StoreRegion>(),
-  regionMapUpdated: Date.now(),
-}
+let lastRegionMap = new Map<string, HttpTypes.StoreRegion>()
 
-async function getRegionMap(cacheId: string) {
-  const { regionMap, regionMapUpdated } = regionMapCache
-
+async function getRegionMap() {
   if (!BACKEND_URL) {
     throw new Error(
       "Middleware.ts: Error fetching regions. Did you set up regions in your Medusa Admin and define a NEXT_PUBLIC_MEDUSA_BACKEND_URL environment variable."
     )
   }
 
-  if (
-    !regionMap.keys().next().value ||
-    regionMapUpdated < Date.now() - 3600 * 1000
-  ) {
-    let regions: HttpTypes.StoreRegion[] | undefined
+  let regions: HttpTypes.StoreRegion[] | undefined
 
-    try {
-      // Fetch regions from Medusa. We can't use the JS client here because middleware is running on Edge and the client needs a Node environment.
-      const response = await fetch(`${BACKEND_URL}/store/regions`, {
-        method: "GET",
-        headers: {
-          "x-publishable-api-key": PUBLISHABLE_API_KEY!,
-        },
-        next: {
-          revalidate: 3600,
-          tags: [`regions-${cacheId}`],
-        },
-        cache: "force-cache",
-      })
-
-      if (!response.ok) {
-        throw new Error(`Backend returned ${response.status}`)
-      }
-
-      ;({ regions } = await response.json())
-    } catch (error) {
-      // Keep using the regions we have until the backend is back, so an outage doesn't break every page
-      if (regionMap.size) {
-        return regionMap
-      }
-
-      throw error
-    }
-
-    if (!regions?.length) {
-      return new Map<string, HttpTypes.StoreRegion>()
-    }
-
-    // Create a map of country codes to regions.
-    const newRegionMap = new Map<string, HttpTypes.StoreRegion>()
-    regions.forEach((region: HttpTypes.StoreRegion) => {
-      region.countries?.forEach((c) => {
-        newRegionMap.set(c.iso_2 ?? "", region)
-      })
+  try {
+    // Fetch regions from Medusa. We can't use the JS client here because middleware is running on Edge and the client needs a Node environment.
+    const response = await fetch(`${BACKEND_URL}/store/regions`, {
+      method: "GET",
+      headers: {
+        "x-publishable-api-key": PUBLISHABLE_API_KEY!,
+      },
+      cache: "no-store",
     })
 
-    regionMapCache.regionMap = newRegionMap
-    regionMapCache.regionMapUpdated = Date.now()
+    if (!response.ok) {
+      throw new Error(`Backend returned ${response.status}`)
+    }
+
+    ;({ regions } = await response.json())
+  } catch (error) {
+    // Keep using the last regions we saw until the backend is back, so a brief outage doesn't break every page
+    if (lastRegionMap.size) {
+      return lastRegionMap
+    }
+
+    throw error
   }
 
-  return regionMapCache.regionMap
+  if (!regions?.length) {
+    return new Map<string, HttpTypes.StoreRegion>()
+  }
+
+  // Create a map of country codes to regions.
+  const newRegionMap = new Map<string, HttpTypes.StoreRegion>()
+  regions.forEach((region: HttpTypes.StoreRegion) => {
+    region.countries?.forEach((c) => {
+      newRegionMap.set(c.iso_2 ?? "", region)
+    })
+  })
+
+  lastRegionMap = newRegionMap
+  return newRegionMap
 }
 
 /**
@@ -108,7 +92,7 @@ export async function middleware(request: NextRequest) {
   const cacheIdCookie = request.cookies.get("_medusa_cache_id")
   const cacheId = cacheIdCookie?.value || crypto.randomUUID()
 
-  const regionMap = await getRegionMap(cacheId)
+  const regionMap = await getRegionMap()
   const countryCode = await getCountryCode(request, regionMap)
 
   // if the country code is available, use it, otherwise use the default region

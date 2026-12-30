@@ -1,6 +1,8 @@
 import { getRegion } from "@lib/data/regions"
 import { notFound } from "next/navigation"
 
+export const dynamic = "force-dynamic"
+
 export default async function CountryCodeLayout(props: {
   children: React.ReactNode
   params: Promise<{ countryCode: string }>

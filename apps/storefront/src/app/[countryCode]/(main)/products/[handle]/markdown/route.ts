@@ -3,9 +3,11 @@ import { getRegion } from "@lib/data/regions"
 import { renderProductMarkdown } from "@lib/util/product-markdown"
 import { getRequestOrigin } from "@lib/util/site"
 
+export const dynamic = "force-dynamic"
+
 const HEADERS = {
   "Content-Type": "text/markdown; charset=utf-8",
-  "Cache-Control": "public, max-age=0, s-maxage=60, stale-while-revalidate=600",
+  "Cache-Control": "no-store",
   Vary: "Accept",
 }
 
